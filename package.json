@@ -1,0 +1,21 @@
+{
+  "name": "gmail-multi-mcp",
+  "version": "1.0.0",
+  "description": "Multi-account Gmail MCP server for Claude Code",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "authorize": "npx tsx scripts/authorize.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.0",
+    "google-auth-library": "^10.0.0",
+    "googleapis": "^144.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.7.0"
+  }
+}
