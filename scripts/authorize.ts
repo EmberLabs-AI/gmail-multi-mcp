@@ -2,6 +2,7 @@
 /**
  * Authorize a Gmail account for the multi-account MCP server.
  * Usage: npx tsx scripts/authorize.ts <account-alias>
+ *        npx tsx scripts/authorize.ts all
  * Example: npx tsx scripts/authorize.ts emberlabs
  */
 import { createServer } from "http";
@@ -15,11 +16,12 @@ process.env.GMAIL_MCP_CONFIG = configPath;
 const { loadConfig } = await import("../src/config.js");
 const { getAuthUrl, exchangeCode } = await import("../src/auth.js");
 
-const alias = process.argv[2];
+const arg = process.argv[2];
+const config = loadConfig();
 
-if (!alias) {
-  const config = loadConfig();
-  console.log("Usage: npx tsx scripts/authorize.ts <account-alias>\n");
+if (!arg) {
+  console.log("Usage: npx tsx scripts/authorize.ts <account-alias>");
+  console.log("       npx tsx scripts/authorize.ts all\n");
   console.log("Available accounts:");
   for (const [name, acc] of Object.entries(config.accounts)) {
     console.log(`  ${name} — ${acc.email}`);
@@ -27,59 +29,78 @@ if (!alias) {
   process.exit(1);
 }
 
-// Validate the alias exists in config
-const config = loadConfig();
-if (!config.accounts[alias]) {
-  console.error(`Unknown account alias: "${alias}"`);
-  console.error(`Available: ${Object.keys(config.accounts).join(", ")}`);
-  process.exit(1);
+const aliases =
+  arg === "all" ? Object.keys(config.accounts) : [arg];
+
+for (const alias of aliases) {
+  if (!config.accounts[alias]) {
+    console.error(`Unknown account alias: "${alias}"`);
+    console.error(`Available: ${Object.keys(config.accounts).join(", ")}`);
+    process.exit(1);
+  }
 }
 
-console.log(`\nAuthorizing: ${alias} (${config.accounts[alias].email})\n`);
-
-// Start a temporary local server to catch the OAuth redirect
 const PORT = 3847;
 
-const authUrl = getAuthUrl(alias).replace(
-  "redirect_uri=http%3A%2F%2Flocalhost",
-  `redirect_uri=http%3A%2F%2Flocalhost%3A${PORT}`
-);
+async function authorizeAccount(alias: string): Promise<void> {
+  console.log(`\n━━━ Authorizing: ${alias} (${config.accounts[alias].email}) ━━━\n`);
 
-// We need to temporarily override redirect URI for local server
-// Actually, let's use a simpler approach — manual code paste
+  const authUrl = getAuthUrl(alias);
 
-console.log("1. Open this URL in your browser:\n");
-console.log(getAuthUrl(alias));
-console.log("\n2. Authorize the app with your Google account.");
-console.log("3. You'll be redirected to a page (it may show an error — that's OK).");
-console.log("4. Copy the 'code' parameter from the URL bar.");
-console.log("   It looks like: 4/0A... (everything after code= and before &scope=)\n");
+  return new Promise((resolve, reject) => {
+    const server = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url || "", `http://localhost:${PORT}`);
+        const code = url.searchParams.get("code");
 
-// Use readline to get the code
-const readline = await import("readline");
-const rl = readline.createInterface({
-  input: process.stdin,
-  output: process.stdout,
-});
+        if (!code) {
+          res.writeHead(400, { "Content-Type": "text/html" });
+          res.end("<h2>No authorization code received.</h2><p>Please try again.</p>");
+          return;
+        }
 
-const code = await new Promise<string>((resolve) => {
-  rl.question("Paste the authorization code here: ", (answer) => {
-    resolve(answer.trim());
-    rl.close();
+        await exchangeCode(alias, code);
+
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end(
+          `<h2>✅ ${alias} (${config.accounts[alias].email}) authorized!</h2>` +
+          `<p>You can close this tab.</p>`
+        );
+
+        console.log(`✅ ${alias} authorized successfully!`);
+        console.log(`   Token saved to ~/.config/gmail-mcp/tokens/${alias}.json`);
+
+        server.close();
+        resolve();
+      } catch (error: unknown) {
+        const msg = error instanceof Error ? error.message : String(error);
+        res.writeHead(500, { "Content-Type": "text/html" });
+        res.end(`<h2>❌ Authorization failed</h2><p>${msg}</p>`);
+        server.close();
+        reject(new Error(msg));
+      }
+    });
+
+    server.listen(PORT, () => {
+      console.log("Open this URL in your browser:\n");
+      console.log(authUrl);
+      console.log(`\nWaiting for OAuth redirect on port ${PORT}...`);
+    });
   });
-});
-
-if (!code) {
-  console.error("No code provided. Aborting.");
-  process.exit(1);
 }
 
-try {
-  await exchangeCode(alias, code);
-  console.log(`\n✅ Account "${alias}" (${config.accounts[alias].email}) authorized successfully!`);
-  console.log(`Token saved to ~/.config/gmail-mcp/tokens/${alias}.json`);
-} catch (error: unknown) {
-  const msg = error instanceof Error ? error.message : String(error);
-  console.error(`\n❌ Authorization failed: ${msg}`);
-  process.exit(1);
+// Process accounts sequentially
+for (const alias of aliases) {
+  try {
+    await authorizeAccount(alias);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error(`\n❌ Failed to authorize ${alias}: ${msg}`);
+    if (aliases.length > 1) {
+      console.log("Continuing with next account...\n");
+    }
+  }
 }
+
+console.log("\n━━━ Done! ━━━");
+process.exit(0);
